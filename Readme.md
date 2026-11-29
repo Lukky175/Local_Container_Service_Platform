@@ -5,8 +5,24 @@ A local container orchestration and load-balancing platform that deploys multipl
 The project is being developed as a local-first DevOps project. The architecture will later be extended toward a cloud deployment on AWS.
 
 # Run the application
-docker compose up --build
+For the guided local demo, open PowerShell in the project root and run:
+
+```powershell
+python run.py
+```
+
+This is the single start command. It checks Docker Compose, builds and starts the platform with three app replicas, launches the existing autoscaler in live mode, and opens the control dashboard at `http://127.0.0.1:8500`. Docker Desktop must already be running, and ports 80, 8500, 9090, and 3000 must be available.
+
+The dashboard can generate bounded low, medium, or high load through Traefik, show which app replica served each successful request, and refresh Docker container names, uptime, and health. The dummy service remains available at `http://localhost`; Prometheus and Grafana remain available at ports 9090 and 3000.
+
+Press `Ctrl+C` in the `run.py` terminal to stop the autoscaler and Compose services. The Grafana named volume is preserved. Add `--no-browser` to keep the dashboard from opening automatically, or `--leave-stack` to keep Docker services running after the dashboard exits.
+
+The lower-level Compose commands remain available when needed:
+
+```powershell
+docker compose up --build -d --scale app=3
 docker compose down
+```
 
 ---
 
@@ -684,3 +700,20 @@ Infrastructure as Code
 
 
 The objective is not only to satisfy the original assignment but to understand how the individual components of a container platform fit together.
+
+---
+
+# 15. Deliverable 1 - Control dashboard and implementation learnings
+
+The first reviewable deliverable adds a local control dashboard and a single `run.py` entry point. The dashboard shows the Compose container inventory, app replica count, Docker health status, and uptime. A bounded load run sends concurrent `/work` requests through Traefik and groups successful responses by the runtime identity returned by each Flask replica.
+
+Implementation decisions and learnings:
+
+* Docker Compose scaling is requested at startup with `--scale app=3`; the app service definition itself remains reusable for replicas.
+* Container names and start times are runtime state, so `run.py` reads them from Docker on refresh instead of maintaining a static list.
+* Load intensity is selected from fixed server-side presets. Workers, CPU duration, and total run length stay bounded, and overlapping runs are rejected.
+* The dashboard is served locally by Python's standard-library HTTP server. The Flask app containers do not need Docker socket access just to display inventory.
+* Response identities make request distribution visible. Docker and Traefik health checks report backend readiness; they do not by themselves restart or replace an unhealthy container.
+* The autoscaler process starts in live mode with the demo. Its Prometheus labels, CPU interpretation, and scale decisions still need to be observed on Docker Desktop before being described as validated.
+
+This is a local learning demo. Docker Desktop, cAdvisor metrics, and host port availability remain environment constraints; it is not a production access-control or orchestration system.

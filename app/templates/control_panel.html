@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101c2d">
+  <title>Local Platform | Control Room</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Local Platform home">
+        <span class="brand-mark"><span></span><span></span><span></span></span>
+        <span>FIELDNOTE <b>/</b> PLATFORM LAB</span>
+      </a>
+      <div class="topbar-right">
+        <span class="environment"><i></i> LOCAL ENVIRONMENT</span>
+        <span class="top-divider"></span>
+        <span class="clock" id="localClock">--:--:--</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-line"></span> CONTAINER SERVICE PLATFORM <span class="eyebrow-index">DEMO 01</span></div>
+          <h1>One click.<br><span>See every container.</span></h1>
+          <p class="hero-lede">A live control room for your local service cluster. Send traffic, watch Traefik distribute it, and check the health of every replica.</p>
+          <div class="hero-links">
+            <a href="http://localhost/" target="_blank" rel="noreferrer">Open dummy service <span>↗</span></a>
+            <span class="link-separator">/</span>
+            <a href="http://localhost:9090/" target="_blank" rel="noreferrer">Prometheus <span>↗</span></a>
+            <span class="link-separator">/</span>
+            <a href="http://localhost:3000/" target="_blank" rel="noreferrer">Grafana <span>↗</span></a>
+          </div>
+        </div>
+        <div class="hero-graphic" aria-hidden="true">
+          <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+          <div class="orbit-core"><span class="core-glow"></span><span class="core-cube">L</span></div>
+          <span class="orbit-node node-a"></span><span class="orbit-node node-b"></span><span class="orbit-node node-c"></span>
+          <span class="graphic-label label-a">ROUTE</span><span class="graphic-label label-b">REPLICATE</span>
+          <span class="graphic-caption">LOCAL CLUSTER<br><b>ACTIVE</b></span>
+        </div>
+      </section>
+
+      <section class="metrics-grid" aria-label="Platform summary">
+        <article class="metric-card">
+          <div class="metric-top"><span class="metric-label">APP REPLICAS</span><span class="metric-icon icon-nodes">◉</span></div>
+          <div class="metric-value"><strong id="replicaCount">—</strong><span id="replicaTarget">/ 3 desired</span></div>
+          <div class="metric-foot"><span class="live-dot"></span><span id="replicaCaption">Reading Docker state</span></div>
+        </article>
+        <article class="metric-card">
+          <div class="metric-top"><span class="metric-label">HEALTHY INSTANCES</span><span class="metric-icon icon-health">✳</span></div>
+          <div class="metric-value"><strong id="healthyCount">—</strong><span id="healthSuffix">replicas</span></div>
+          <div class="metric-foot"><span class="health-dot" id="healthDot"></span><span id="healthCaption">Waiting for health checks</span></div>
+        </article>
+        <article class="metric-card metric-card-accent">
+          <div class="metric-top"><span class="metric-label">REQUESTS THIS RUN</span><span class="metric-icon icon-requests">↗</span></div>
+          <div class="metric-value"><strong id="requestCount">0</strong><span id="requestRate">requests</span></div>
+          <div class="metric-foot"><span class="metric-foot-muted" id="failedCount">0 failed</span><span class="metric-foot-separator">·</span><span class="metric-foot-muted" id="loadStatus">Ready for traffic</span></div>
+        </article>
+      </section>
+
+      <section class="control-grid">
+        <article class="panel load-panel">
+          <div class="panel-heading">
+            <div><div class="section-kicker">TRAFFIC CONTROL <span>01</span></div><h2>Generate load</h2></div>
+            <span class="panel-mark">↗</span>
+          </div>
+          <p class="panel-description">Send a short, controlled burst through Traefik. Every response records the replica that handled it.</p>
+
+          <div class="load-controls">
+            <label class="select-wrap" for="intensity">
+              <span>INTENSITY</span>
+              <select id="intensity">
+                <option value="low">Low · 3 workers</option>
+                <option value="medium" selected>Medium · 6 workers</option>
+                <option value="high">High · 10 workers</option>
+              </select>
+              <span class="select-chevron">⌄</span>
+            </label>
+            <button id="generateButton" class="primary-button" type="button">
+              <span class="button-icon">▶</span><span id="buttonLabel">Generate load</span><span class="button-arrow">→</span>
+            </button>
+          </div>
+          <div class="preset-note" id="presetNote">6 concurrent workers · 0.45s CPU work per request · 30 second run</div>
+
+          <div class="run-progress" id="runProgress" hidden>
+            <div class="progress-meta"><span id="progressLabel">RUNNING</span><span id="progressTime">0 / 15s</span></div>
+            <div class="progress-track"><span id="progressBar"></span></div>
+          </div>
+
+          <div class="distribution-heading">
+            <div><span class="mini-label">LOAD BALANCING</span><h3>Requests by replica</h3></div>
+            <span class="live-tag"><i></i> LIVE</span>
+          </div>
+          <div id="distribution" class="distribution-list">
+            <div class="empty-distribution"><span class="empty-symbol">↗</span><span>Start a load run to see which replicas receive traffic.</span></div>
+          </div>
+        </article>
+
+        <article class="panel health-panel">
+          <div class="panel-heading">
+            <div><div class="section-kicker">SERVICE INVENTORY <span>02</span></div><h2>Instances &amp; health</h2></div>
+            <button id="refreshButton" class="refresh-button" type="button" aria-label="Refresh container list" title="Refresh now"><span>↻</span></button>
+          </div>
+          <p class="panel-description">Live container state from Docker. Health is checked inside each Flask replica and by Traefik.</p>
+          <div class="inventory-summary"><span id="inventoryCount">Scanning containers…</span><span class="auto-refresh"><i></i> AUTO REFRESH 3S</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>CONTAINER / SERVICE</th><th>UPTIME</th><th>HEALTH</th></tr></thead>
+              <tbody id="containerRows"><tr><td colspan="3" class="table-empty">Waiting for Docker inventory…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="inventory-footer"><span class="legend-dot healthy-legend"></span>Healthy <span class="legend-dot starting-legend"></span>Starting <span class="legend-dot down-legend"></span>Stopped / unhealthy</div>
+        </article>
+      </section>
+
+      <section class="architecture-strip">
+        <div class="arch-title"><div class="section-kicker">REQUEST PATH <span>03</span></div><h2>Follow the traffic.</h2></div>
+        <div class="flow-diagram" aria-label="Request flows from browser to Traefik to one of three app containers">
+          <div class="flow-node"><span class="flow-icon browser-icon">⌘</span><span><b>CLIENT</b><small>Browser / load</small></span></div>
+          <span class="flow-arrow"><i></i></span>
+          <div class="flow-node flow-proxy"><span class="flow-icon proxy-icon">⇄</span><span><b>TRAEFIK</b><small>Health-aware routing</small></span></div>
+          <span class="flow-arrow"><i></i></span>
+          <div class="flow-replicas"><div class="replica-stack"><span>APP 01</span><span>APP 02</span><span>APP 03</span></div><span class="replica-caption">FLASK REPLICAS</span></div>
+        </div>
+        <div class="automation-note"><span class="automation-icon">⟳</span><span><b>AUTOSCALER</b><small id="autoscalerCaption">Starting with the platform</small></span></div>
+      </section>
+
+      <footer class="footer"><span>FIELDNOTE <b>/</b> PLATFORM LAB</span><span>LOCAL DEMO · WORKLOAD CAPPED AT 1.0 SECOND</span><span id="lastUpdated">Last refresh —</span></footer>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/dashboard.js" defer></script>
+</body>
+</html>
