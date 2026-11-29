@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101c2d">
+  <meta name="theme-color" content="#10251d">
   <title>Local Platform | Control Room</title>
   <link rel="stylesheet" href="/static/dashboard.css">
 </head>
@@ -28,11 +28,15 @@
           <h1>One click.<br><span>See every container.</span></h1>
           <p class="hero-lede">A live control room for your local service cluster. Send traffic, watch Traefik distribute it, and check the health of every replica.</p>
           <div class="hero-links">
-            <a href="http://localhost/" target="_blank" rel="noreferrer">Open dummy service <span>↗</span></a>
+            <a href="http://127.0.0.1/" target="_blank" rel="noreferrer">Open dummy service <span>↗</span></a>
             <span class="link-separator">/</span>
-            <a href="http://localhost:9090/" target="_blank" rel="noreferrer">Prometheus <span>↗</span></a>
+            <a href="http://127.0.0.1:9090/" target="_blank" rel="noreferrer">Prometheus <span>↗</span></a>
             <span class="link-separator">/</span>
-            <a href="http://localhost:3000/" target="_blank" rel="noreferrer">Grafana <span>↗</span></a>
+            <a href="http://127.0.0.1:3000/" target="_blank" rel="noreferrer">Grafana <span>↗</span></a>
+            <span class="link-separator">/</span>
+            <a href="http://127.0.0.1:8080/dashboard/" target="_blank" rel="noreferrer">Traefik <span>↗</span></a>
+            <span class="link-separator">/</span>
+            <a href="http://127.0.0.1:8081/" target="_blank" rel="noreferrer">cAdvisor <span>↗</span></a>
           </div>
         </div>
         <div class="hero-graphic" aria-hidden="true">
@@ -68,7 +72,7 @@
             <div><div class="section-kicker">TRAFFIC CONTROL <span>01</span></div><h2>Generate load</h2></div>
             <span class="panel-mark">↗</span>
           </div>
-          <p class="panel-description">Send a short, controlled burst through Traefik. Every response records the replica that handled it.</p>
+          <p class="panel-description">Send continuous traffic through Traefik. Every response records the replica that handled it; traffic runs until you stop it.</p>
 
           <div class="load-controls">
             <label class="select-wrap" for="intensity">
@@ -84,12 +88,14 @@
               <span class="button-icon">▶</span><span id="buttonLabel">Generate load</span><span class="button-arrow">→</span>
             </button>
           </div>
-          <div class="preset-note" id="presetNote">6 concurrent workers · 0.45s CPU work per request · 30 second run</div>
+          <div class="preset-note" id="presetNote">6 concurrent workers · 0.45s CPU work per request · 4 replica starting floor</div>
 
-          <div class="run-progress" id="runProgress" hidden>
-            <div class="progress-meta"><span id="progressLabel">RUNNING</span><span id="progressTime">0 / 15s</span></div>
-            <div class="progress-track"><span id="progressBar"></span></div>
+          <div class="run-state" id="runState" hidden>
+            <span class="run-pulse"></span>
+            <span class="run-copy"><b id="runStateLabel">CONTINUOUS LOAD</b><small id="runStateDetail">Running until you stop it</small></span>
+            <button id="stopButton" class="stop-button" type="button"><span>■</span><span id="stopLabel">Stop load</span></button>
           </div>
+          <div class="scale-hint"><span>↗</span> Load preset sets the starting replica floor; CPU metrics can scale from 3 up to 10.</div>
 
           <div class="distribution-heading">
             <div><span class="mini-label">LOAD BALANCING</span><h3>Requests by replica</h3></div>
@@ -106,7 +112,7 @@
             <button id="refreshButton" class="refresh-button" type="button" aria-label="Refresh container list" title="Refresh now"><span>↻</span></button>
           </div>
           <p class="panel-description">Live container state from Docker. Health is checked inside each Flask replica and by Traefik.</p>
-          <div class="inventory-summary"><span id="inventoryCount">Scanning containers…</span><span class="auto-refresh"><i></i> AUTO REFRESH 3S</span></div>
+          <div class="inventory-summary"><span id="inventoryCount">Scanning containers…</span><span class="auto-refresh"><i></i> AUTO REFRESH 2S</span></div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>CONTAINER / SERVICE</th><th>UPTIME</th><th>HEALTH</th></tr></thead>
@@ -114,6 +120,27 @@
             </table>
           </div>
           <div class="inventory-footer"><span class="legend-dot healthy-legend"></span>Healthy <span class="legend-dot starting-legend"></span>Starting <span class="legend-dot down-legend"></span>Stopped / unhealthy</div>
+        </article>
+      </section>
+
+      <section class="charts-grid" aria-label="Live Prometheus metrics">
+        <article class="panel chart-panel">
+          <div class="chart-heading"><div><div class="section-kicker">RESOURCE TELEMETRY <span>04</span></div><h2>CPU by replica</h2></div><span class="chart-live"><i></i> PROMETHEUS</span></div>
+          <p class="chart-unit">CPU utilization · percent of one logical core</p>
+          <svg id="cpuChart" class="metric-chart" viewBox="0 0 800 190" role="img" aria-label="CPU utilization chart by container"></svg>
+          <div id="cpuLegend" class="chart-legend"></div>
+        </article>
+        <article class="panel chart-panel">
+          <div class="chart-heading"><div><div class="section-kicker">RESOURCE TELEMETRY <span>05</span></div><h2>Memory by replica</h2></div><span class="chart-live"><i></i> PROMETHEUS</span></div>
+          <p class="chart-unit">Container working set · MiB</p>
+          <svg id="memoryChart" class="metric-chart" viewBox="0 0 800 190" role="img" aria-label="Memory use chart by container"></svg>
+          <div id="memoryLegend" class="chart-legend"></div>
+        </article>
+        <article class="panel chart-panel chart-panel-wide">
+          <div class="chart-heading"><div><div class="section-kicker">EDGE TELEMETRY <span>06</span></div><h2>Requests through Traefik</h2></div><span class="chart-live"><i></i> 2 SECOND UPDATES</span></div>
+          <p class="chart-unit">Request throughput · requests per second</p>
+          <svg id="requestChart" class="metric-chart" viewBox="0 0 800 190" role="img" aria-label="Request throughput chart"></svg>
+          <div id="requestLegend" class="chart-legend"></div>
         </article>
       </section>
 

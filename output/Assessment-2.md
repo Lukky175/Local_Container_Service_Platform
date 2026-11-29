@@ -4,7 +4,7 @@
 
 **Local Container Service Platform with Load Balancing**
 
-This local demonstration runs a Flask dummy service as multiple Docker Compose replicas. Traefik provides one HTTP entry point and distributes requests across healthy replicas. A small control dashboard starts bounded load, shows which replica served each request, reports container uptime and health, and keeps the existing Prometheus/Grafana/autoscaling path available for observation.
+This local demonstration runs a Flask dummy service as multiple Docker Compose replicas. Traefik provides one HTTP entry point and distributes requests across healthy replicas. A small control dashboard starts continuous load until the presenter clicks Stop, shows which replica served each request, reports container uptime and health, and provides live Prometheus/Grafana monitoring and autoscaling.
 
 ## Problem and project boundary
 
@@ -12,13 +12,13 @@ Running several copies of one service is useful only when a user can see how req
 
 ## Architecture
 
-The design uses a small host-side Python control panel and the existing containerized data plane. The control panel uses only Python's standard library; it starts Compose, reads container metadata through the Docker CLI, runs the existing autoscaler, and sends bounded test requests through Traefik. The app replicas remain behind Traefik and do not receive Docker socket access.
+The design uses a small host-side Python control panel and the existing containerized data plane. The control panel uses only Python's standard library; it starts Compose, reads container metadata through the Docker CLI, runs the autoscaler, and sends continuous test requests through Traefik until Stop is clicked. The app replicas remain behind Traefik and do not receive Docker socket access.
 
 ```text
 Teacher / student browser
    |  http://127.0.0.1:8500 (control panel)
    v
-run.py - local UI/API, container inventory, bounded load coordinator
+run.py - local UI/API, container inventory, continuous load coordinator
    |                         |                     |
    | Docker Compose CLI      | HTTP load           | existing autoscaler process
    v                         v                     v
@@ -43,14 +43,16 @@ Docker Compose ----------> Traefik ------------> Flask replicas
 | Scaling | Existing Python autoscaler | Evaluates Prometheus CPU metrics and adjusts Compose app replicas within configured bounds. |
 | Persistence | Docker named volume | Preserves Grafana data; no relational or document database is used. |
 
-## First-deliverable feature set
+## Demonstration feature set
 
 1. One command starts the local Compose platform with three initial app replicas and the autoscaler.
 2. The dashboard shows running app replica count, container names, uptime, and health state, with a manual refresh control.
-3. A bounded load action offers low, medium, and high concurrency presets and sends requests through Traefik to `/work`.
+3. A continuous load action offers low, medium, and high concurrency presets and sends requests through Traefik to `/work` until the presenter clicks Stop.
 4. The dashboard summarizes successful/failed requests and their distribution by serving container, making load balancing visible.
 5. The existing health endpoints and Docker/Traefik health checks remain visible as per-container status; health is not represented as automatic recovery.
-6. The dashboard provides links to the service, Prometheus, and Grafana.
+6. The dashboard provides links to the service, Prometheus, Grafana, Traefik, and cAdvisor, with live CPU, memory, and request-rate charts.
+7. Presets request starting replica floors of 3/4/6; CPU policy scales within 3-10 replicas. One-second checks scale up after two samples above 65% CPU and scale down after six samples below 25%, with a two-second cooldown.
+8. Docker health checks are configured for Traefik, app replicas, Prometheus, Grafana, and cAdvisor; host ports and local-only bindings are documented in the README.
 
 ### Intended users
 
@@ -65,17 +67,19 @@ Docker Compose ----------> Traefik ------------> Flask replicas
 |---|---|---|
 | Dashboard `/` | GET | Serve the browser control panel on `http://127.0.0.1:8500`. |
 | Dashboard `/api/status` | GET | Return app replica and platform container names, state, health, start time, and uptime. |
-| Dashboard `/api/load` | POST | Start a bounded load run for a validated intensity preset; reject a second run while one is active. |
-| Dashboard `/api/load` | GET | Return active/last run progress, success/failure counts, and per-container request counts. |
+| Dashboard `/api/load` | POST | Start continuous load for a validated intensity preset; reject a second run while one is active. |
+| Dashboard `/api/load` | GET | Return active/last run state, success/failure counts, and per-container request counts. |
+| Dashboard `/api/load/stop` | POST | Stop active workers and return the autoscaling floor to three replicas. |
+| Dashboard `/api/metrics` | GET | Query Prometheus for current per-replica CPU/memory and Traefik request rate. |
 | Service `/api` | GET | Return service name, container identity, hostname, and timestamp. |
 | Service `/health` | GET | Return the app instance health response. |
 | Service `/metrics` | GET | Export Prometheus application metrics. |
 | Service `/work` | GET | Perform bounded CPU work and return the serving container identity. |
-| Monitoring UIs | HTTP | Prometheus at port 9090 and Grafana at port 3000. |
+| Monitoring UIs | HTTP | Prometheus at 9090, Grafana at 3000, Traefik dashboard/metrics at 8080, and cAdvisor at 8081. |
 
 ### Load presets and safeguards
 
-Each preset is server-validated; the browser cannot supply arbitrary worker counts or work durations. Presets use low (3 workers, 0.20 seconds of work, 15 seconds), medium (6, 0.45 seconds, 30 seconds), and high (10, 0.75 seconds, 45 seconds). The longer medium/high runs give the metric scraper and autoscaler time to observe sustained traffic. Work remains capped by the service endpoint. The load run stops on its deadline, and the dashboard prevents overlapping runs.
+Each preset is server-validated; the browser cannot supply arbitrary worker counts or work durations. Presets use low (3 workers, 0.20 seconds of work, 3-replica starting floor), medium (6, 0.45 seconds, 4-replica floor), and high (10, 0.75 seconds, 6-replica floor). Load continues until Stop is clicked. Work remains capped by the service endpoint, overlapping runs are rejected, and autoscaling remains bounded to 3-10 replicas. CPU policy uses one-second checks, two consecutive high samples above 65%, six low samples below 25%, and a two-second cooldown.
 
 ## Four-day delivery scope
 
@@ -97,12 +101,12 @@ The minimal feature plan for the four-day first deliverable is:
 
 ## Assumptions, constraints, and exclusions
 
-- Docker Desktop is already installed and running; ports 80, 3000, 8500, and 9090 are available.
+- Docker Desktop is already installed and running; ports 80, 3000, 8080, 8081, 8500, and 9090 are available. Compose binds published ports to loopback.
 - The initial app replica count is three; the existing autoscaler keeps its configured minimum/maximum and CPU thresholds.
 - `run.py` runs from the project root and uses the same Python interpreter to launch the standard-library autoscaler script.
 - The demo is local-only. Docker CLI access stays in the host-side `run.py`; the app containers do not mount the Docker socket.
 - Container health reports readiness. It does not claim that an unhealthy container is restarted or replaced automatically.
-- CPU metric labels and autoscaling decisions still need validation on the target Docker Desktop setup.
+- CPU metrics and scaling decisions should be observed on the target Docker Desktop setup; container creation time depends on local Docker resources.
 - Cloud deployment, authentication, multi-user access, persistent dashboard analytics, and production-grade scheduling are out of scope.
 
 ## Acceptance evidence

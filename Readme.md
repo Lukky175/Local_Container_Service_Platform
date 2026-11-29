@@ -11,13 +11,26 @@ For the guided local demo, open PowerShell in the project root and run:
 python run.py
 ```
 
-This is the single start command. It checks Docker Compose, builds and starts the platform with three app replicas, launches the existing autoscaler in live mode, and opens the control dashboard at `http://127.0.0.1:8500`. Docker Desktop must already be running, and ports 80, 8500, 9090, and 3000 must be available.
+This is the single start command. It checks Docker Compose, builds and starts the platform with three app replicas, launches the live autoscaler, and opens the dashboard at `http://127.0.0.1:8500`. Docker Desktop must already be running and the ports below must be available.
 
-The dashboard can generate bounded low, medium, or high load through Traefik, show which app replica served each successful request, and refresh Docker container names, uptime, and health. The dummy service remains available at `http://localhost`; Prometheus and Grafana remain available at ports 9090 and 3000.
+Choose Low, Medium, or High and click **Generate load** to start continuous traffic through Traefik. Click the red **Stop load** button to end it. The presets use 3, 6, or 10 workers and request starting floors of 3, 4, or 6 replicas; CPU autoscaling can then scale between 3 and 10 replicas. The dashboard shows request distribution, live Prometheus CPU and memory charts, container names, uptime, and health. Inventory refreshes every 2 seconds.
+
+### Local service ports
+
+| Port | Service | URL | Health reporting |
+|---:|---|---|---|
+| 80 | Traefik load-balanced dummy service | `http://127.0.0.1/` | Traefik checks each app's `/health`; each app has a Docker health check. |
+| 8500 | Control dashboard (`run.py`) | `http://127.0.0.1:8500/` | Dashboard API: `/api/health`. |
+| 3000 | Grafana | `http://127.0.0.1:3000/` | Docker health check uses `/api/health`; provisioned dashboard is named **Local Container Platform**. |
+| 8080 | Traefik dashboard and metrics | `http://127.0.0.1:8080/dashboard/` | Traefik's built-in health check and Prometheus metrics endpoint. |
+| 8081 | cAdvisor | `http://127.0.0.1:8081/` | Docker health check uses cAdvisor's included health script. |
+| 9090 | Prometheus | `http://127.0.0.1:9090/` | Docker health check uses `/-/healthy`; scrape targets include app replicas, cAdvisor, and Traefik. |
+
+These ports are bound to `127.0.0.1` and are intended for local demonstration. A fresh Grafana volume starts with `admin` / `admin` and asks you to change the password; an existing `grafana-data` volume keeps its current credentials. The volume preserves the dashboard and Grafana settings.
 
 Press `Ctrl+C` in the `run.py` terminal to stop the autoscaler and Compose services. The Grafana named volume is preserved. Add `--no-browser` to keep the dashboard from opening automatically, or `--leave-stack` to keep Docker services running after the dashboard exits.
 
-The lower-level Compose commands remain available when needed:
+The lower-level Compose commands remain available when needed (monitoring ports and health checks are defined in Compose):
 
 ```powershell
 docker compose up --build -d --scale app=3

@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: Local platform
+    orgId: 1
+    folder: Local Platform
+    type: file
+    disableDeletion: true
+    editable: true
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards

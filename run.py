@@ -10,6 +10,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -26,15 +27,80 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 APP_ROOT = PROJECT_ROOT / "app"
 SERVICE_URL = "http://127.0.0.1"
 DASHBOARD_URL = "http://127.0.0.1:8500"
+PROMETHEUS_URL = "http://127.0.0.1:9090"
 DESIRED_REPLICAS = 3
 AUTOSCALER_PROCESS: subprocess.Popen | None = None
+CONTROL_FILE = Path(tempfile.gettempdir()) / "local-container-platform-scaling.json"
 
 LOAD_PRESETS = {
-    "low": {"label": "Low", "workers": 3, "work_seconds": 0.20, "duration_seconds": 15},
-    "medium": {"label": "Medium", "workers": 6, "work_seconds": 0.45, "duration_seconds": 30},
-    "high": {"label": "High", "workers": 10, "work_seconds": 0.75, "duration_seconds": 45},
+    "low": {"label": "Low", "workers": 3, "work_seconds": 0.20, "replica_floor": 3},
+    "medium": {"label": "Medium", "workers": 6, "work_seconds": 0.45, "replica_floor": 4},
+    "high": {"label": "High", "workers": 10, "work_seconds": 0.75, "replica_floor": 6},
 }
 LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def set_replica_floor(replicas: int, reason: str) -> None:
+    """Tell the autoscaler the temporary floor for the current load preset."""
+    payload = {
+        "replica_floor": max(3, min(10, int(replicas))),
+        "reason": reason,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    temporary = CONTROL_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload), encoding="utf-8")
+    temporary.replace(CONTROL_FILE)
+
+
+def control_state() -> dict:
+    try:
+        payload = json.loads(CONTROL_FILE.read_text(encoding="utf-8"))
+        floor = int(payload.get("replica_floor", DESIRED_REPLICAS))
+        return {"replica_floor": max(3, min(10, floor))}
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return {"replica_floor": DESIRED_REPLICAS}
+
+
+def query_prometheus(query: str) -> list[dict]:
+    url = f"{PROMETHEUS_URL}/api/v1/query?{urllib.parse.urlencode({'query': query})}"
+    with LOCAL_HTTP.open(url, timeout=2.5) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if payload.get("status") != "success":
+        raise RuntimeError(payload.get("error", "Prometheus query failed."))
+    return payload.get("data", {}).get("result", [])
+
+
+def metric_series(query: str, label: str = "name") -> list[dict]:
+    return [
+        {"name": item.get("metric", {}).get(label) or item.get("metric", {}).get("id", "container"),
+         "value": float(item["value"][1])}
+        for item in query_prometheus(query)
+    ]
+
+
+def metrics_snapshot() -> dict:
+    """Return live per-container CPU/memory and Traefik request telemetry."""
+    app_label = 'container_label_com_docker_compose_service="app"'
+    cpu = metric_series(
+        f"100 * sum by (name) (rate(container_cpu_usage_seconds_total{{{app_label},cpu=\"total\"}}[15s]))"
+    )
+    memory = metric_series(
+        f"container_memory_working_set_bytes{{{app_label}}} / 1024 / 1024"
+    )
+    request_rate = query_prometheus(
+        'sum(rate(traefik_service_requests_total{service=~".*app.*"}[15s]))'
+    )
+    backend_health = query_prometheus(
+        'min(traefik_service_server_up{service=~".*app.*"})'
+    )
+    return {
+        "ok": True,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "cpu_percent_per_core": cpu,
+        "memory_megabytes": memory,
+        "request_rate": float(request_rate[0]["value"][1]) if request_rate else 0.0,
+        "healthy_backends": int(float(backend_health[0]["value"][1])) if backend_health else 0,
+    }
 
 
 def run_cli(arguments: list[str], timeout: int = 20) -> subprocess.CompletedProcess[str]:
@@ -119,13 +185,15 @@ def platform_snapshot() -> dict:
         "running_replicas": len(running_replicas),
         "unhealthy_replicas": len(unhealthy),
         "desired_replicas": DESIRED_REPLICAS,
+        "max_replicas": 10,
+        **control_state(),
         "autoscaler_running": AUTOSCALER_PROCESS is not None and AUTOSCALER_PROCESS.poll() is None,
         "containers": containers,
     }
 
 
 class LoadCoordinator:
-    """Run one safe, time-bounded load at a time and record where requests land."""
+    """Run one user-controlled continuous load and record its traffic distribution."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -136,10 +204,11 @@ class LoadCoordinator:
     def _empty_state() -> dict:
         return {
             "active": False,
+            "stopping": False,
             "intensity": None,
             "workers": 0,
-            "duration_seconds": 0,
             "work_seconds": 0,
+            "replica_floor": 3,
             "started_at": None,
             "finished_at": None,
             "elapsed_seconds": 0,
@@ -152,12 +221,10 @@ class LoadCoordinator:
     def snapshot(self) -> dict:
         with self.lock:
             view = json.loads(json.dumps(self.state))
-        if view["active"] and view["started_at"]:
+        if view["started_at"]:
             started = datetime.fromisoformat(view["started_at"])
-            view["elapsed_seconds"] = min(
-                view["duration_seconds"],
-                max(0, (datetime.now(timezone.utc) - started).total_seconds()),
-            )
+            ended = datetime.fromisoformat(view["finished_at"]) if view["finished_at"] else datetime.now(timezone.utc)
+            view["elapsed_seconds"] = max(0, (ended - started).total_seconds())
         return view
 
     def start(self, intensity: str) -> tuple[bool, dict]:
@@ -167,14 +234,18 @@ class LoadCoordinator:
         with self.lock:
             if self.state["active"]:
                 return False, {"error": "A load run is already in progress."}
+            try:
+                set_replica_floor(preset["replica_floor"], intensity)
+            except OSError as error:
+                return False, {"error": f"Could not update the autoscaling request: {error}"}
             self.stop_event = threading.Event()
             self.state = {
                 **self._empty_state(),
                 "active": True,
                 "intensity": intensity,
                 "workers": preset["workers"],
-                "duration_seconds": preset["duration_seconds"],
                 "work_seconds": preset["work_seconds"],
+                "replica_floor": preset["replica_floor"],
                 "started_at": datetime.now(timezone.utc).isoformat(),
             }
 
@@ -182,14 +253,27 @@ class LoadCoordinator:
         thread.start()
         return True, self.snapshot()
 
-    def stop(self) -> None:
+    def stop(self) -> tuple[bool, dict]:
+        with self.lock:
+            active = self.state["active"]
+            if active:
+                self.state["stopping"] = True
+        try:
+            set_replica_floor(3, "load stopped" if active else "idle")
+        except OSError as error:
+            if active:
+                with self.lock:
+                    self.state["stopping"] = False
+            return False, {"error": f"Could not update the autoscaling request: {error}"}
+        if not active:
+            return False, {"error": "There is no active load run."}
         self.stop_event.set()
+        return True, self.snapshot()
 
     def _run(self, preset: dict, stop_event: threading.Event) -> None:
-        deadline = time.monotonic() + preset["duration_seconds"]
         with ThreadPoolExecutor(max_workers=preset["workers"]) as pool:
             futures = [
-                pool.submit(self._worker, deadline, preset["work_seconds"], stop_event)
+                pool.submit(self._worker, preset["work_seconds"], stop_event)
                 for _ in range(preset["workers"])
             ]
             for future in futures:
@@ -202,16 +286,14 @@ class LoadCoordinator:
 
         with self.lock:
             self.state["active"] = False
+            self.state["stopping"] = False
             self.state["finished_at"] = datetime.now(timezone.utc).isoformat()
             started = datetime.fromisoformat(self.state["started_at"])
-            self.state["elapsed_seconds"] = min(
-                preset["duration_seconds"],
-                max(0, (datetime.now(timezone.utc) - started).total_seconds()),
-            )
+            self.state["elapsed_seconds"] = max(0, (datetime.now(timezone.utc) - started).total_seconds())
 
-    def _worker(self, deadline: float, work_seconds: float, stop_event: threading.Event) -> None:
+    def _worker(self, work_seconds: float, stop_event: threading.Event) -> None:
         target = f"{SERVICE_URL}/work?duration={work_seconds:.2f}"
-        while time.monotonic() < deadline and not stop_event.is_set():
+        while not stop_event.is_set():
             try:
                 request = urllib.request.Request(
                     target,
@@ -269,13 +351,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._json(503, {"ok": False, "error": str(error)})
         elif path == "/api/load":
             self._json(200, LOADS.snapshot())
+        elif path == "/api/metrics":
+            try:
+                self._json(200, metrics_snapshot())
+            except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, json.JSONDecodeError) as error:
+                self._json(503, {"ok": False, "error": f"Prometheus metrics are not ready: {error}"})
         elif path == "/api/health":
             self._json(200, {"ok": True, "status": "control-panel-ready"})
         else:
             self._json(404, {"error": "Not found"})
 
     def do_POST(self) -> None:
-        if urllib.parse.urlparse(self.path).path != "/api/load":
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/load/stop":
+            stopped, result = LOADS.stop()
+            self._json(202 if stopped else 409, {"ok": stopped, **result})
+            return
+        if path != "/api/load":
             self._json(404, {"error": "Not found"})
             return
         try:
@@ -340,12 +432,19 @@ def main() -> int:
     stack_started = False
     try:
         validate_environment()
+        set_replica_floor(3, "startup")
         stack_started = True
         start_platform(args.replicas)
 
         print("Starting automatic CPU autoscaling...", flush=True)
         autoscaler = subprocess.Popen(
-            [sys.executable, str(APP_ROOT / "autoscaler" / "autoscaler.py"), "--apply"],
+            [
+                sys.executable,
+                str(APP_ROOT / "autoscaler" / "autoscaler.py"),
+                "--apply",
+                "--control-file",
+                str(CONTROL_FILE),
+            ],
             cwd=PROJECT_ROOT,
         )
         AUTOSCALER_PROCESS = autoscaler
