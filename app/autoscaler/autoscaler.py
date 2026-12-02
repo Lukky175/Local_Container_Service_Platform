@@ -32,7 +32,7 @@ avg(
   100 * sum by (name) (rate(container_cpu_usage_seconds_total{
     container_label_com_docker_compose_service="app",
     cpu="total"
-  }[10s]))
+  }[8s]))
 )
 """
 
@@ -79,6 +79,7 @@ def get_replica_count():
         capture_output=True,
         text=True,
         check=True,
+        timeout=6,
     )
 
     # FIX: len() requires a sized object, so use a list comprehension.
@@ -92,6 +93,9 @@ def get_replica_count():
 
 
 def scale_app(replicas, dry_run):
+    if not MIN_REPLICAS <= replicas <= MAX_REPLICAS:
+        raise ValueError(f"Replica target must be between {MIN_REPLICAS} and {MAX_REPLICAS}.")
+
     command = [
         "docker",
         "compose",
@@ -122,11 +126,45 @@ def read_replica_floor(control_file):
         return MIN_REPLICAS, "CPU policy"
     try:
         payload = json.loads(Path(control_file).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return MIN_REPLICAS, "CPU policy"
         floor = int(payload.get("replica_floor", MIN_REPLICAS))
         reason = str(payload.get("reason", "CPU policy"))
         return max(MIN_REPLICAS, min(MAX_REPLICAS, floor)), reason
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return MIN_REPLICAS, "CPU policy"
+
+
+def evaluate_scaling_decision(
+    cpu,
+    replicas,
+    requested_floor,
+    high_checks,
+    low_checks,
+    cooldown_complete,
+):
+    """Return updated high/low counters, an optional target, and its reason."""
+    if cpu > SCALE_UP_THRESHOLD:
+        high_checks += 1
+        low_checks = 0
+    elif cpu < SCALE_DOWN_THRESHOLD:
+        low_checks += 1
+        high_checks = 0
+    else:
+        high_checks = 0
+        low_checks = 0
+
+    if cooldown_complete and high_checks >= SCALE_UP_CHECKS and replicas < MAX_REPLICAS:
+        return 0, 0, replicas + 1, f"CPU {cpu:.1f}% stayed above {SCALE_UP_THRESHOLD:.0f}%"
+    if cooldown_complete and low_checks >= SCALE_DOWN_CHECKS and replicas > requested_floor:
+        return 0, 0, replicas - 1, f"CPU {cpu:.1f}% stayed below {SCALE_DOWN_THRESHOLD:.0f}%"
+
+    # Clear repeated checks at a hard boundary so a later metric change starts fresh.
+    if replicas >= MAX_REPLICAS and high_checks >= SCALE_UP_CHECKS:
+        high_checks = 0
+    if replicas <= requested_floor and low_checks >= SCALE_DOWN_CHECKS:
+        low_checks = 0
+    return high_checks, low_checks, None, None
 
 
 def main():
@@ -180,58 +218,24 @@ def main():
                 f"Mode: {'DRY RUN' if dry_run else 'LIVE'}"
             )
 
-            # Track sustained high or low CPU usage.
-            if cpu > SCALE_UP_THRESHOLD:
-                high_checks += 1
-                low_checks = 0
-
-            elif cpu < SCALE_DOWN_THRESHOLD:
-                low_checks += 1
-                high_checks = 0
-
-            else:
-                high_checks = 0
-                low_checks = 0
-
             cooldown_complete = (
                 time.monotonic() - last_scaling_time
                 >= COOLDOWN_SECONDS
             )
-
-            if not cooldown_complete:
+            high_checks, low_checks, target, reason = evaluate_scaling_decision(
+                cpu,
+                replicas,
+                requested_floor,
+                high_checks,
+                low_checks,
+                cooldown_complete,
+            )
+            if target is not None:
+                print(f"[ACTION] Scale to {target}: {reason}")
+                scale_app(target, dry_run)
+                last_scaling_time = time.monotonic()
+            elif not cooldown_complete:
                 print("[INFO] Waiting for cooldown.")
-
-            elif (
-                high_checks >= SCALE_UP_CHECKS
-                and replicas < MAX_REPLICAS
-            ):
-                scale_app(replicas + 1, dry_run)
-                high_checks = 0
-                low_checks = 0
-                last_scaling_time = time.monotonic()
-
-            elif (
-                low_checks >= SCALE_DOWN_CHECKS
-                and replicas > requested_floor
-            ):
-                scale_app(replicas - 1, dry_run)
-                high_checks = 0
-                low_checks = 0
-                last_scaling_time = time.monotonic()
-
-            elif (
-                replicas >= MAX_REPLICAS
-                and high_checks >= SCALE_UP_CHECKS
-            ):
-                print("[INFO] Maximum replica count reached.")
-                high_checks = 0
-
-            elif (
-                replicas <= MIN_REPLICAS
-                and low_checks >= SCALE_DOWN_CHECKS
-            ):
-                print("[INFO] Minimum replica count reached.")
-                low_checks = 0
 
         except Exception as error:
             print(f"[ERROR] {type(error).__name__}: {error}")
@@ -244,23 +248,3 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\nAutoscaler stopped.")
-
-
-
-
-# Condition	Decision
-
-# CPU above 70% for 3 consecutive checks    	Add 1 replica
-# CPU below 30% for 4 consecutive checks	    Remove 1 replica
-# CPU between 30% and 70%	                    Maintain current count
-# Current replicas = 3	                        Never scale down further
-# Current replicas = 10	                        Never scale up further
-# After a scaling decision                     	Wait 60 seconds before another
-
-
-
-
-# python app/autoscaler/autoscaler.py  Dry run (simulate scaling decisions without applying changes)
-
-
-# python app/autoscaler/autoscaler.py --apply  Live mode (apply scaling decisions to the app service)

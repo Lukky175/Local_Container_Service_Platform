@@ -68,7 +68,7 @@ function renderContainers(data) {
   dot.classList.toggle("failed", data.unhealthy_replicas > 0);
   dot.classList.toggle("degraded", data.unhealthy_replicas === 0 && !allHealthy);
   $("#inventoryCount").textContent = `${data.running_containers} of ${data.containers.length} platform containers running · ${data.running_replicas} app replicas`;
-  $("#lastUpdated").textContent = `Last refresh ${new Date(data.updated_at).toLocaleTimeString()}`;
+  $("#lastUpdated").textContent = `Last refresh: ${new Date(data.updated_at).toLocaleTimeString()}`;
   $("#autoscalerCaption").textContent = data.autoscaler_running
     ? "Process active · load floors + CPU policy" : "Autoscaler process is not running";
 

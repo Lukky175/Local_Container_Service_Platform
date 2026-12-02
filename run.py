@@ -199,6 +199,7 @@ class LoadCoordinator:
         self.lock = threading.Lock()
         self.state = self._empty_state()
         self.stop_event = threading.Event()
+        self.worker_thread: threading.Thread | None = None
 
     @staticmethod
     def _empty_state() -> dict:
@@ -250,6 +251,8 @@ class LoadCoordinator:
             }
 
         thread = threading.Thread(target=self._run, args=(preset, self.stop_event), daemon=True)
+        with self.lock:
+            self.worker_thread = thread
         thread.start()
         return True, self.snapshot()
 
@@ -258,38 +261,50 @@ class LoadCoordinator:
             active = self.state["active"]
             if active:
                 self.state["stopping"] = True
-        try:
-            set_replica_floor(3, "load stopped" if active else "idle")
-        except OSError as error:
-            if active:
-                with self.lock:
-                    self.state["stopping"] = False
-            return False, {"error": f"Could not update the autoscaling request: {error}"}
+                stop_event = self.stop_event
         if not active:
             return False, {"error": "There is no active load run."}
-        self.stop_event.set()
+
+        # Stop traffic even if updating the autoscaler's control file fails.
+        stop_event.set()
+        try:
+            set_replica_floor(3, "load stopped")
+        except OSError as error:
+            with self.lock:
+                self.state["last_error"] = f"Load stopped, but the replica floor could not reset: {error}"
+            return False, {"error": f"Could not update the autoscaling request: {error}"}
         return True, self.snapshot()
 
-    def _run(self, preset: dict, stop_event: threading.Event) -> None:
-        with ThreadPoolExecutor(max_workers=preset["workers"]) as pool:
-            futures = [
-                pool.submit(self._worker, preset["work_seconds"], stop_event)
-                for _ in range(preset["workers"])
-            ]
-            for future in futures:
-                try:
-                    future.result()
-                except Exception as error:  # Keep the dashboard alive if a worker fails unexpectedly.
-                    with self.lock:
-                        self.state["failed"] += 1
-                        self.state["last_error"] = str(error)[:240]
-
+    def wait_until_stopped(self, timeout: float = 6.0) -> bool:
+        """Wait for active load workers to finish during process shutdown."""
         with self.lock:
-            self.state["active"] = False
-            self.state["stopping"] = False
-            self.state["finished_at"] = datetime.now(timezone.utc).isoformat()
-            started = datetime.fromisoformat(self.state["started_at"])
-            self.state["elapsed_seconds"] = max(0, (datetime.now(timezone.utc) - started).total_seconds())
+            thread = self.worker_thread
+        if thread is None or thread is threading.current_thread():
+            return True
+        thread.join(timeout=max(0.0, timeout))
+        return not thread.is_alive()
+
+    def _run(self, preset: dict, stop_event: threading.Event) -> None:
+        try:
+            with ThreadPoolExecutor(max_workers=preset["workers"]) as pool:
+                futures = [
+                    pool.submit(self._worker, preset["work_seconds"], stop_event)
+                    for _ in range(preset["workers"])
+                ]
+                for future in futures:
+                    try:
+                        future.result()
+                    except Exception as error:  # Keep the dashboard alive if a worker fails unexpectedly.
+                        with self.lock:
+                            self.state["failed"] += 1
+                            self.state["last_error"] = str(error)[:240]
+        finally:
+            with self.lock:
+                self.state["active"] = False
+                self.state["stopping"] = False
+                self.state["finished_at"] = datetime.now(timezone.utc).isoformat()
+                started = datetime.fromisoformat(self.state["started_at"])
+                self.state["elapsed_seconds"] = max(0, (datetime.now(timezone.utc) - started).total_seconds())
 
     def _worker(self, work_seconds: float, stop_event: threading.Event) -> None:
         target = f"{SERVICE_URL}/work?duration={work_seconds:.2f}"
@@ -303,6 +318,8 @@ class LoadCoordinator:
                     result = json.loads(response.read().decode("utf-8"))
                     if response.status != 200:
                         raise RuntimeError(f"Service returned HTTP {response.status}")
+                    if not isinstance(result, dict):
+                        raise ValueError("Service returned an invalid JSON response")
                 identity = result.get("container") or result.get("hostname") or "unknown"
                 with self.lock:
                     self.state["successful"] += 1
@@ -312,7 +329,7 @@ class LoadCoordinator:
                 with self.lock:
                     self.state["failed"] += 1
                     self.state["last_error"] = str(error)[:240]
-                time.sleep(0.15)
+                stop_event.wait(0.15)
 
 
 LOADS = LoadCoordinator()
@@ -468,6 +485,7 @@ def main() -> int:
         if server is not None:
             server.server_close()
         LOADS.stop()
+        LOADS.wait_until_stopped(timeout=6)
         if autoscaler is not None and autoscaler.poll() is None:
             autoscaler.terminate()
             try:

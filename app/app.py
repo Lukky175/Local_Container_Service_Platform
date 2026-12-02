@@ -1,5 +1,5 @@
-from flask import Flask, Response, jsonify, render_template, request
-from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
+from flask import Flask, Response, g, jsonify, render_template, request
+from prometheus_client import Counter, Histogram, CONTENT_TYPE_LATEST, generate_latest
 import hashlib
 import os
 import socket
@@ -10,18 +10,29 @@ app = Flask(__name__)
 CONTAINER_ID = os.getenv("CONTAINER_ID") or socket.gethostname()
 
 REQUEST_COUNT = Counter(
-    "http_requests_total",
+    "http_requests",
     "Total number of HTTP requests",
-    ["method", "endpoint", "container"],
+    ["method", "route", "status_code", "container"],
+)
+REQUEST_DURATION = Histogram(
+    "http_request_duration_seconds",
+    "Time spent serving HTTP requests",
+    ["method", "route"],
 )
 
 @app.before_request
 def track_request():
-    REQUEST_COUNT.labels(
-        method=request.method,
-        endpoint=request.path,
-        container=CONTAINER_ID,
-    ).inc()
+    g.request_started_at = time.perf_counter()
+
+@app.after_request
+def record_request_metrics(response):
+    # Use the registered route rather than a raw path to keep label cardinality bounded.
+    route = request.url_rule.rule if request.url_rule else "unmatched"
+    REQUEST_COUNT.labels(request.method, route, str(response.status_code), CONTAINER_ID).inc()
+    REQUEST_DURATION.labels(request.method, route).observe(
+        time.perf_counter() - getattr(g, "request_started_at", time.perf_counter())
+    )
+    return response
 
 @app.route("/")
 def home():

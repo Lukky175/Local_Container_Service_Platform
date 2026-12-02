@@ -24,7 +24,7 @@
     <main>
       <section class="hero">
         <div class="hero-copy">
-          <div class="eyebrow"><span class="eyebrow-line"></span> CONTAINER SERVICE PLATFORM <span class="eyebrow-index">DEMO 01</span></div>
+          <div class="eyebrow">CONTAINER SERVICE PLATFORM <span class="eyebrow-index">DEMO 01</span></div>
           <h1>One click.<br><span>See every container.</span></h1>
           <p class="hero-lede">A live control room for your local service cluster. Send traffic, watch Traefik distribute it, and check the health of every replica.</p>
           <div class="hero-links">
@@ -144,19 +144,23 @@
         </article>
       </section>
 
-      <section class="architecture-strip">
+      <section class="architecture-strip" aria-label="How requests flow through the platform">
         <div class="arch-title"><div class="section-kicker">REQUEST PATH <span>03</span></div><h2>Follow the traffic.</h2></div>
-        <div class="flow-diagram" aria-label="Request flows from browser to Traefik to one of three app containers">
-          <div class="flow-node"><span class="flow-icon browser-icon">⌘</span><span><b>CLIENT</b><small>Browser / load</small></span></div>
-          <span class="flow-arrow"><i></i></span>
-          <div class="flow-node flow-proxy"><span class="flow-icon proxy-icon">⇄</span><span><b>TRAEFIK</b><small>Health-aware routing</small></span></div>
-          <span class="flow-arrow"><i></i></span>
-          <div class="flow-replicas"><div class="replica-stack"><span>APP 01</span><span>APP 02</span><span>APP 03</span></div><span class="replica-caption">FLASK REPLICAS</span></div>
+        <div class="flow-diagram" aria-label="Client requests pass through Traefik to healthy Flask replicas">
+          <div class="flow-node"><span class="flow-icon browser-icon">WEB</span><span><b>CLIENT</b><small>Browser and load</small></span></div>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <div class="flow-node flow-proxy"><span class="flow-icon proxy-icon">LB</span><span><b>TRAEFIK</b><small>Routes to healthy apps</small></span></div>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <div class="flow-replicas"><div class="replica-stack"><span>APP 01</span><span>APP 02</span><span>APP 03</span></div><span class="replica-caption">FLASK<br>REPLICAS</span></div>
         </div>
-        <div class="automation-note"><span class="automation-icon">⟳</span><span><b>AUTOSCALER</b><small id="autoscalerCaption">Starting with the platform</small></span></div>
+        <div class="automation-note"><span class="automation-icon" aria-hidden="true">↕</span><span class="automation-copy"><b>AUTOSCALER</b><small id="autoscalerCaption">Process active · load floors + CPU policy</small></span></div>
       </section>
 
-      <footer class="footer"><span>FIELDNOTE <b>/</b> PLATFORM LAB</span><span>LOCAL DEMO · WORKLOAD CAPPED AT 1.0 SECOND</span><span id="lastUpdated">Last refresh —</span></footer>
+      <footer class="footer">
+        <div class="footer-brand"><span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span><span><b>LOCAL CONTAINER</b><small>SERVICE PLATFORM</small></span></div>
+        <p class="footer-stack">Flask <i>·</i> Docker Compose <i>·</i> Traefik <i>·</i> Prometheus <i>·</i> Grafana</p>
+        <div class="footer-status"><span><i></i> Live updates every 2 seconds</span><small id="lastUpdated">Last refresh: —</small></div>
+      </footer>
     </main>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

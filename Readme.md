@@ -15,6 +15,22 @@ This is the single start command. It checks Docker Compose, builds and starts th
 
 Choose Low, Medium, or High and click **Generate load** to start continuous traffic through Traefik. Click the red **Stop load** button to end it. The presets use 3, 6, or 10 workers and request starting floors of 3, 4, or 6 replicas; CPU autoscaling can then scale between 3 and 10 replicas. The dashboard shows request distribution, live Prometheus CPU and memory charts, container names, uptime, and health. Inventory refreshes every 2 seconds.
 
+## Milestone 3: verified autoscaling and metrics
+
+The key implementation path is load control -> Traefik -> Flask replicas -> Prometheus -> autoscaler -> Docker Compose. The autoscaler averages per-replica CPU as percent of one logical core over an 8-second rate window. It scales up after two checks above 65%, and scales down after six checks below 25%, with a two-second cooldown and a 3-10 replica bound. Load presets request starting floors of 3, 4, or 6; clicking Stop returns the floor to 3 and ends the workers.
+
+Flask request metrics use the registered route name, HTTP method, response status, and serving container. This keeps metric labels bounded and makes server errors measurable. A request-duration histogram is exported alongside the counter; Grafana includes an error-rate panel.
+
+Run the standard-library unit tests from the project root:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+The tests cover scaling thresholds, consecutive checks, cooldown, replica limits, invalid scale-floor data, continuous load lifecycle, and Prometheus response mapping. They do not require a running Docker engine. The local Docker stack remains a demonstration environment, not a production security boundary.
+
+The first five project interactions are summarized in [`output/LLM-interaction/first-five-interactions.md`](output/LLM-interaction/first-five-interactions.md) as requested by the Milestone 3 brief.
+
 ### Local service ports
 
 | Port | Service | URL | Health reporting |
@@ -23,7 +39,7 @@ Choose Low, Medium, or High and click **Generate load** to start continuous traf
 | 8500 | Control dashboard (`run.py`) | `http://127.0.0.1:8500/` | Dashboard API: `/api/health`. |
 | 3000 | Grafana | `http://127.0.0.1:3000/` | Docker health check uses `/api/health`; provisioned dashboard is named **Local Container Platform**. |
 | 8080 | Traefik dashboard and metrics | `http://127.0.0.1:8080/dashboard/` | Traefik's built-in health check and Prometheus metrics endpoint. |
-| 8081 | cAdvisor | `http://127.0.0.1:8081/` | Docker health check uses cAdvisor's included health script. |
+| 8081 | cAdvisor | `http://127.0.0.1:8081/` | Docker health check uses `/healthz`. |
 | 9090 | Prometheus | `http://127.0.0.1:9090/` | Docker health check uses `/-/healthy`; scrape targets include app replicas, cAdvisor, and Traefik. |
 
 These ports are bound to `127.0.0.1` and are intended for local demonstration. A fresh Grafana volume starts with `admin` / `admin` and asks you to change the password; an existing `grafana-data` volume keeps its current credentials. The volume preserves the dashboard and Grafana settings.
@@ -169,7 +185,7 @@ The Docker provider allows Traefik to watch the Docker environment and dynamical
 * Prometheus
 * Grafana
 
-Prometheus will collect metrics while Grafana will provide visualization dashboards.
+Prometheus scrapes the Flask replicas, cAdvisor, and Traefik; Grafana visualizes request throughput, CPU, memory, backend health, replica count, latency, and Flask server errors.
 
 ### Autoscaling
 
@@ -259,7 +275,7 @@ Unhealthy instances should not receive normal application traffic.
 
 ## 5.4 Metrics
 
-The platform will monitor metrics such as:
+The platform collects and derives:
 
 * CPU utilization
 * Memory utilization
@@ -284,8 +300,8 @@ Example configuration:
 MIN_REPLICAS = 3
 MAX_REPLICAS = 10
 
-SCALE_UP_THRESHOLD = 70%
-SCALE_DOWN_THRESHOLD = 30%
+SCALE_UP_THRESHOLD = 65%
+SCALE_DOWN_THRESHOLD = 25%
 
 
 Example:
@@ -330,7 +346,7 @@ Scale down
 4 replicas
 
 
-The system will maintain the configured minimum and maximum replica limits.
+The live policy checks CPU every second, requires two consecutive high readings to add one replica, and requires six consecutive low readings to remove one. A two-second cooldown separates scaling actions. The floor follows the active load preset and returns to three when load stops; the maximum is ten replicas.
 
 ---
 
@@ -364,9 +380,7 @@ The identifier will be provided through configuration/environment variables rath
 
 # 8. Platform Dashboard
 
-A custom lightweight dashboard will eventually provide a high-level view of the platform.
-
-The dashboard will display:
+The local dashboard provides a high-level view of the platform and displays:
 
 * Current replica count
 * Healthy containers
@@ -376,120 +390,17 @@ The dashboard will display:
 * Request rate
 * Response latency
 * Autoscaler state
-* Scaling events
 * Individual container status
 
----
-
-# 9. Project Development Phases
-
-## Phase 1 — Basic Container Platform
-
-Goal:
-
-
-Flask
-  ↓
-Docker
-  ↓
-Multiple containers
-  ↓
-Traefik
-  ↓
-Load balancing
-
-
-Tasks:
-
-* Create Flask service
-* Create Dockerfile
-* Create service UI
-* Add container identity
-* Create Docker network
-* Run multiple instances
-* Configure Traefik
-* Verify request distribution
+Prometheus and Grafana provide the historical metrics views. Scaling decisions and load state are visible in the dashboard.
 
 ---
 
-## Phase 2 — Health Checking
+# 9. Implementation Status
 
-Tasks:
+The local milestones are implemented: Flask service replicas, Traefik load balancing and health checks, Prometheus and Grafana monitoring, continuous preset-based load generation, an interactive control dashboard, and CPU-based Docker Compose autoscaling. The autoscaling policy and key control-plane behaviors have unit tests.
 
-* Implement `/health`
-* Configure container health checks
-* Simulate unhealthy instances
-* Verify unhealthy instances are removed from traffic
-* Document failure/recovery behavior
-
----
-
-## Phase 3 — Monitoring
-
-Tasks:
-
-* Add Prometheus
-* Expose application metrics
-* Collect container/platform metrics
-* Add Grafana
-* Create monitoring dashboard
-
----
-
-## Phase 4 — Load Generation
-
-Tasks:
-
-* Create traffic generator
-* Generate controlled request load
-* Observe CPU/resource changes
-* Measure request rate and latency
-
----
-
-## Phase 5 — Automatic Scaling
-
-Tasks:
-
-* Build Python autoscaler
-* Read metrics
-* Define scaling thresholds
-* Implement scale-up logic
-* Implement scale-down logic
-* Implement minimum/maximum replicas
-* Implement cooldown period
-* Test scaling under load
-
----
-
-## Phase 6 — Dynamic Platform Behavior
-
-Tasks:
-
-* Automatically discover newly created containers
-* Integrate autoscaler with Docker
-* Verify Traefik detects new instances
-* Verify new instances receive traffic
-* Verify removed instances stop receiving traffic
-
----
-
-## Phase 7 — Platform Dashboard
-
-Tasks:
-
-* Build custom dashboard
-* Display container information
-* Display metrics
-* Display health status
-* Display scaling events
-* Display current replica count
-
----
-
-## Phase 8 — CI/CD
-
-Future implementation:
+## Future work: CI/CD
 
 
 Developer
@@ -510,7 +421,7 @@ Local Deployment
 
 ---
 
-## Phase 9 — AWS Extension
+## Future work: AWS Extension
 
 After the local platform is stable, the architecture will be evaluated for cloud deployment.
 
@@ -716,17 +627,17 @@ The objective is not only to satisfy the original assignment but to understand h
 
 ---
 
-# 15. Deliverable 1 - Control dashboard and implementation learnings
+# 15. Control dashboard and implementation learnings
 
-The first reviewable deliverable adds a local control dashboard and a single `run.py` entry point. The dashboard shows the Compose container inventory, app replica count, Docker health status, and uptime. A bounded load run sends concurrent `/work` requests through Traefik and groups successful responses by the runtime identity returned by each Flask replica.
+The control dashboard and single `run.py` entry point show Compose inventory, app replica count, health, and uptime. Low, medium, or high load sends concurrent `/work` requests through Traefik and groups responses by the serving replica. A run continues until the presenter clicks Stop.
 
 Implementation decisions and learnings:
 
 * Docker Compose scaling is requested at startup with `--scale app=3`; the app service definition itself remains reusable for replicas.
 * Container names and start times are runtime state, so `run.py` reads them from Docker on refresh instead of maintaining a static list.
-* Load intensity is selected from fixed server-side presets. Workers, CPU duration, and total run length stay bounded, and overlapping runs are rejected.
+* Load intensity is selected from fixed server-side presets. Worker count and CPU work are bounded, runs continue until stopped, and overlapping runs are rejected.
 * The dashboard is served locally by Python's standard-library HTTP server. The Flask app containers do not need Docker socket access just to display inventory.
 * Response identities make request distribution visible. Docker and Traefik health checks report backend readiness; they do not by themselves restart or replace an unhealthy container.
-* The autoscaler process starts in live mode with the demo. Its Prometheus labels, CPU interpretation, and scale decisions still need to be observed on Docker Desktop before being described as validated.
+* The autoscaler starts in live mode with the demo. Its decision logic is separated into a testable policy function and bounded by the requested floor and configured replica limits.
 
 This is a local learning demo. Docker Desktop, cAdvisor metrics, and host port availability remain environment constraints; it is not a production access-control or orchestration system.
